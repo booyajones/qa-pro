@@ -2,7 +2,7 @@
 // git source-of-truth integrity check for jsonfile adapter
 // Usage: node git-source-check.js <path-to-source-file> [--allow-dirty]
 
-const { execSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -13,18 +13,18 @@ const allowDirty = process.argv.includes('--allow-dirty');
 if (!filePath || !fs.existsSync(filePath)) { console.error(`file not found: ${filePath}`); process.exit(1); }
 
 const repoRoot = (() => {
-  try { return execSync('git rev-parse --show-toplevel', { encoding: 'utf8' }).trim(); }
+  try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', shell: false }).trim(); }
   catch { console.error('not in a git repo; jsonfile adapter requires git tracking'); process.exit(1); }
 })();
 
 const rel = path.relative(repoRoot, filePath).replace(/\\/g, '/');
 
 // Check tracked
-try { execSync(`git ls-files --error-unmatch "${rel}"`, { cwd: repoRoot, stdio: 'ignore' }); }
+try { execFileSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: repoRoot, stdio: 'ignore', shell: false }); }
 catch { console.error(`${rel} is not tracked by git; commit it first`); process.exit(1); }
 
 // Check working tree clean for this file
-const status = execSync(`git status --porcelain "${rel}"`, { cwd: repoRoot, encoding: 'utf8' }).trim();
+const status = execFileSync('git', ['status', '--porcelain', '--', rel], { cwd: repoRoot, encoding: 'utf8', shell: false }).trim();
 if (status && !allowDirty) {
   console.error(`${rel} has uncommitted changes. Use --allow-dirty for iteration, or capture via /qa:learn --regression.`);
   process.exit(2);
@@ -44,7 +44,7 @@ if (status && allowDirty) {
 }
 
 // Verify last commit on this file is run-ID-prefixed
-const lastCommit = execSync(`git log -1 --pretty=format:"%H|%s" -- "${rel}"`, { cwd: repoRoot, encoding: 'utf8' }).trim();
+const lastCommit = execFileSync('git', ['log', '-1', '--pretty=format:%H|%s', '--', rel], { cwd: repoRoot, encoding: 'utf8', shell: false }).trim();
 if (!lastCommit) { console.error(`no commit history for ${rel}`); process.exit(1); }
 
 const [sha, subject] = lastCommit.split('|');
@@ -58,7 +58,7 @@ if (!subject.startsWith('qa-learn-run-')) {
 }
 
 // Verify run-ID exists in ledger
-const ledgerCheck = require('child_process').spawnSync('node', [
+const ledgerCheck = spawnSync('node', [
   path.join(__dirname, 'run-id-ledger.js'), 'verify-commit-prefix', subject, project
 ], { encoding: 'utf8' });
 

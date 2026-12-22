@@ -41,11 +41,12 @@ if (cmd === 'add') {
   if (reason.length < 10) { console.error('reason must be ≥10 chars'); process.exit(1); }
   const entries = load();
   if (entries.find(e => e.fingerprint === fp)) { console.error(`already accepted: ${fp}`); process.exit(1); }
+  const operator = process.env.USER || process.env.USERNAME || 'operator';
   entries.push({
     fingerprint: fp,
     reason,
     source_type: 'human_authored',
-    source_ref: `chris@finexio ${new Date().toISOString()}`,
+    source_ref: `${operator} ${new Date().toISOString()}`,
     accepted_at: new Date().toISOString(),
   });
   save(entries);
@@ -84,6 +85,7 @@ if (cmd === 'baseline') {
   const entries = load();
   let added = 0;
   const ts = new Date().toISOString();
+  const operator = process.env.USER || process.env.USERNAME || 'operator';
   for (const f of findings) {
     const fp = fingerprint(f);
     if (entries.find(e => e.fingerprint === fp)) continue;
@@ -91,7 +93,7 @@ if (cmd === 'baseline') {
       fingerprint: fp,
       reason: 'baseline accepted on init',
       source_type: 'human_authored',
-      source_ref: `chris@finexio ${ts} (qa-pro baseline)`,
+      source_ref: `${operator} ${ts} (qa-pro baseline)`,
       accepted_at: ts,
       original_finding: { severity: f.severity, layer: f.layer, page: f.page, finding: f.finding },
     });

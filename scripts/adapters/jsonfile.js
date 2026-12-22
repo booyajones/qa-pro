@@ -5,7 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync, spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const projectDir = process.argv[2];
 const kpiConfigJson = process.argv[3];
@@ -27,9 +27,9 @@ if (gitCheck.status !== 0) {
 // Read pinned value (git HEAD, not working tree)
 let pinnedContent;
 try {
-  const repoRoot = execSync('git rev-parse --show-toplevel', { cwd: projectDir, encoding: 'utf8' }).trim();
+  const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8', shell: false }).trim();
   const rel = path.relative(repoRoot, sourceFile).replace(/\\/g, '/');
-  pinnedContent = execSync(`git show HEAD:"${rel}"`, { cwd: repoRoot, encoding: 'utf8' });
+  pinnedContent = execFileSync('git', ['show', `HEAD:${rel}`], { cwd: repoRoot, encoding: 'utf8', shell: false });
 } catch (e) {
   console.error(`failed to read git HEAD version of ${sourceFile}: ${e.message}`);
   process.exit(3);

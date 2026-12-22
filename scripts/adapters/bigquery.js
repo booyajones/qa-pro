@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const projectDir = process.argv[2];
 const kpiConfigJson = process.argv[3];
@@ -19,9 +19,16 @@ if (!kpi.query && !kpi.query_file) { console.error('bigquery adapter requires kp
 
 let sql;
 if (kpi.query_file) {
+  const resolvedProjectDir = fs.realpathSync(projectDir);
   const qfPath = path.resolve(projectDir, kpi.query_file);
   if (!fs.existsSync(qfPath)) { console.error(`query file not found: ${qfPath}`); process.exit(1); }
-  sql = fs.readFileSync(qfPath, 'utf8');
+  const realQfPath = fs.realpathSync(qfPath);
+  const projectPrefix = resolvedProjectDir.endsWith(path.sep) ? resolvedProjectDir : resolvedProjectDir + path.sep;
+  if (!realQfPath.startsWith(projectPrefix)) {
+    console.error(`query_file escapes project directory: ${kpi.query_file}`);
+    process.exit(1);
+  }
+  sql = fs.readFileSync(realQfPath, 'utf8');
 } else {
   sql = kpi.query;
 }
@@ -65,17 +72,17 @@ if (!result) {
   // Run via bq CLI
   // Requires gcloud auth + bq CLI on PATH (or BQ_CLI_PATH env)
   const bqCli = process.env.BQ_CLI_PATH || 'bq';
-  const cmd = [
-    bqCli, 'query',
+  const args = [
+    'query',
     '--use_legacy_sql=false',
     '--format=json',
     '--max_rows=10',
   ];
-  if (projectId) cmd.push(`--project_id=${projectId}`);
-  cmd.push(JSON.stringify(sql));
+  if (projectId) args.push(`--project_id=${projectId}`);
+  args.push(sql);
 
   try {
-    const out = execSync(cmd.join(' '), { encoding: 'utf8', timeout: kpi.timeout_ms || 60000 });
+    const out = execFileSync(bqCli, args, { encoding: 'utf8', timeout: kpi.timeout_ms || 60000, shell: false });
     const rows = JSON.parse(out);
     if (!Array.isArray(rows) || !rows.length) { console.error('bq query returned no rows'); process.exit(2); }
     result = { rows, queried_at: new Date().toISOString(), from_cache: false };

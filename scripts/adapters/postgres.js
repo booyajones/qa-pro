@@ -18,9 +18,16 @@ if (!kpi.query && !kpi.query_file) { console.error('postgres adapter requires kp
 
 let sql;
 if (kpi.query_file) {
+  const resolvedProjectDir = fs.realpathSync(projectDir);
   const qfPath = path.resolve(projectDir, kpi.query_file);
   if (!fs.existsSync(qfPath)) { console.error(`query file not found: ${qfPath}`); process.exit(1); }
-  sql = fs.readFileSync(qfPath, 'utf8');
+  const realQfPath = fs.realpathSync(qfPath);
+  const projectPrefix = resolvedProjectDir.endsWith(path.sep) ? resolvedProjectDir : resolvedProjectDir + path.sep;
+  if (!realQfPath.startsWith(projectPrefix)) {
+    console.error(`query_file escapes project directory: ${kpi.query_file}`);
+    process.exit(1);
+  }
+  sql = fs.readFileSync(realQfPath, 'utf8');
 } else {
   sql = kpi.query;
 }
@@ -58,14 +65,18 @@ if (useCache && fs.existsSync(cacheFile)) {
 }
 
 if (!result) {
-  // Lazy-load pg from skill node_modules; auto-install if missing
+  // Load pg from skill or local node_modules; never run npm install at runtime
   const skillDir = path.join(__dirname, '..', '..');
   let Client;
-  try { Client = require(path.join(skillDir, 'node_modules', 'pg')).Client; }
-  catch {
-    console.error('(installing pg one-time...)');
-    require('child_process').execSync(`npm install --prefix "${skillDir}" pg`, { stdio: 'inherit' });
+  try {
     Client = require(path.join(skillDir, 'node_modules', 'pg')).Client;
+  } catch {
+    try {
+      Client = require('pg').Client;
+    } catch {
+      console.error('postgres adapter requires the "pg" package. Install it manually with: npm install pg');
+      process.exit(2);
+    }
   }
 
   (async () => {

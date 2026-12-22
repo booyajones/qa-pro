@@ -7,6 +7,70 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
+
+const AUTH_ENV_PATTERN = /^QA_PRO_ADAPTER_[A-Z0-9_]+$/;
+
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0) return true;                                  // 0.0.0.0/8
+  if (a === 127) return true;                                // 127.0.0.0/8 loopback
+  if (a === 10) return true;                                 // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true;          // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 168) return true;                   // 192.168.0.0/16 RFC1918
+  if (a === 169 && b === 254) return true;                   // 169.254.0.0/16 link-local / cloud metadata
+  return false;
+}
+
+function isBlockedIp(rawIp) {
+  const ip = String(rawIp || '').toLowerCase().split('%')[0];
+  const family = net.isIP(ip);
+  if (family === 4) return isBlockedIpv4(ip);
+  if (family === 6) {
+    if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') return true;
+    const v4Mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4Mapped) return isBlockedIpv4(v4Mapped[1]);
+    const v4MappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      return isBlockedIpv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+    }
+    const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
+    if ((firstHextet & 0xfe00) === 0xfc00) return true;      // fc00::/7 unique-local
+    if ((firstHextet & 0xffc0) === 0xfe80) return true;      // fe80::/10 link-local
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeEndpoint(endpoint, hasAuth) {
+  let parsed;
+  try { parsed = new URL(endpoint); }
+  catch { throw new Error(`invalid endpoint URL: ${endpoint}`); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`unsupported endpoint protocol: ${parsed.protocol}`);
+  }
+  if (hasAuth && parsed.protocol !== 'https:') {
+    throw new Error('refusing to send Authorization header over non-HTTPS endpoint');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!hostname) throw new Error('endpoint URL missing hostname');
+  if (net.isIP(hostname)) {
+    if (isBlockedIp(hostname)) throw new Error(`endpoint IP blocked by SSRF guard: ${hostname}`);
+    return;
+  }
+  const records = await dns.promises.lookup(hostname, { all: true });
+  if (!records || !records.length) throw new Error(`could not resolve endpoint host: ${hostname}`);
+  for (const rec of records) {
+    if (isBlockedIp(rec.address)) {
+      throw new Error(`endpoint host ${hostname} resolved to blocked IP ${rec.address}`);
+    }
+  }
+}
 
 const projectDir = process.argv[2];
 const kpiConfigJson = process.argv[3];
@@ -18,9 +82,16 @@ if (!kpi.query && !kpi.query_file) { console.error('requires kpi.query or kpi.qu
 
 let query;
 if (kpi.query_file) {
+  const resolvedProjectDir = fs.realpathSync(projectDir);
   const qfPath = path.resolve(projectDir, kpi.query_file);
   if (!fs.existsSync(qfPath)) { console.error(`query file not found: ${qfPath}`); process.exit(1); }
-  query = fs.readFileSync(qfPath, 'utf8');
+  const realQfPath = fs.realpathSync(qfPath);
+  const projectPrefix = resolvedProjectDir.endsWith(path.sep) ? resolvedProjectDir : resolvedProjectDir + path.sep;
+  if (!realQfPath.startsWith(projectPrefix)) {
+    console.error(`query_file escapes project directory: ${kpi.query_file}`);
+    process.exit(1);
+  }
+  query = fs.readFileSync(realQfPath, 'utf8');
 } else {
   query = kpi.query;
 }
@@ -59,21 +130,36 @@ if (useCache && fs.existsSync(cacheFile)) {
 (async () => {
   if (!result) {
     const headers = { 'Content-Type': 'application/json', ...(kpi.headers || {}) };
+    let hasAuth = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
     if (kpi.auth_env) {
+      if (!AUTH_ENV_PATTERN.test(kpi.auth_env)) {
+        console.error(`invalid auth_env "${kpi.auth_env}": adapter auth env vars must match /^QA_PRO_ADAPTER_[A-Z0-9_]+$/ (prefix with QA_PRO_ADAPTER_)`);
+        process.exit(2);
+      }
       const tok = process.env[kpi.auth_env];
       if (!tok) { console.error(`auth_env ${kpi.auth_env} not set`); process.exit(2); }
       headers['Authorization'] = `Bearer ${tok}`;
+      hasAuth = true;
+    }
+
+    try {
+      await assertSafeEndpoint(kpi.endpoint, hasAuth);
+    } catch (e) {
+      console.error(`graphql endpoint blocked: ${e.message}`);
+      process.exit(5);
     }
 
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), kpi.timeout_ms || 10000);
     try {
-      const r = await fetch(kpi.endpoint, {
+      const fetchOpts = {
         method: 'POST',
         headers,
         body: JSON.stringify({ query, variables }),
         signal: controller.signal,
-      });
+      };
+      if (hasAuth) fetchOpts.redirect = 'error';
+      const r = await fetch(kpi.endpoint, fetchOpts);
       clearTimeout(t);
       if (!r.ok) { console.error(`HTTP ${r.status} ${r.statusText}`); process.exit(3); }
       const body = await r.json();
