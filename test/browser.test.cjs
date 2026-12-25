@@ -27,8 +27,8 @@ async function fixture(t) {
   write();
   return { dir, config, configPath, write };
 }
-async function run(script, args, timeout = 45000) {
-  const r = await exec(process.execPath, [path.join(root, 'scripts', script), ...args], { timeout, maxBuffer: 10 * 1024 * 1024 });
+async function run(script, args, timeout = 45000, env = process.env) {
+  const r = await exec(process.execPath, [path.join(root, 'scripts', script), ...args], { timeout, maxBuffer: 10 * 1024 * 1024, env });
   return JSON.parse(r.stdout);
 }
 
@@ -36,14 +36,20 @@ test('rendered KPI mismatch is caught, matching value passes, redirected page fa
   const f = await fixture(t);
   f.config.kpis = [{ name: 'balance', page: '/wrong', selector: '#balance', endpoint: f.config.test_url + '/source', expected_path: '$.balance', tolerance: 0 }];
   f.write();
-  const wrong = await run('data-runner.js', [f.dir, f.configPath]);
+  // The fixture source is on loopback: the SSRF guard blocks it unless the environment opts in.
+  const strictEnv = { ...process.env }; delete strictEnv.QA_PRO_ALLOW_LOOPBACK_ENDPOINT;
+  const blocked = await run('data-runner.js', [f.dir, f.configPath], 45000, strictEnv);
+  assert.equal(blocked.findings[0].severity, 1);
+  assert.match(blocked.findings[0].finding, /SSRF guard/);
+  const env = { ...process.env, QA_PRO_ALLOW_LOOPBACK_ENDPOINT: '1' };
+  const wrong = await run('data-runner.js', [f.dir, f.configPath], 45000, env);
   assert.equal(wrong.findings[0].severity, 1);
   assert.equal(wrong.findings[0].detail.actual, 999);
   f.config.kpis[0].page = '/good'; f.write();
-  const good = await run('data-runner.js', [f.dir, f.configPath]);
+  const good = await run('data-runner.js', [f.dir, f.configPath], 45000, env);
   assert.equal(good.findings[0].severity, 4);
   f.config.kpis[0].page = '/redirect'; f.write();
-  assert.equal((await run('data-runner.js', [f.dir, f.configPath])).findings[0].severity, 1);
+  assert.equal((await run('data-runner.js', [f.dir, f.configPath], 45000, env)).findings[0].severity, 1);
 });
 
 test('critical user flows actually click the page, and skipped or broken assertions block', async t => {

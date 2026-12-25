@@ -34,12 +34,17 @@ function jsonPath(obj, expr) {
 
 const AUTH_ENV_PATTERN = /^QA_PRO_ADAPTER_[A-Z0-9_]+$/;
 
+// Loopback (127.0.0.0/8, ::1) stays blocked unless the process environment, never the KPI
+// config, sets QA_PRO_ALLOW_LOOPBACK_ENDPOINT=1. Used by the self-tests' local fixture server.
+// Private ranges, link-local and cloud metadata stay blocked either way.
+const ALLOW_LOOPBACK = process.env.QA_PRO_ALLOW_LOOPBACK_ENDPOINT === '1';
+
 function isBlockedIpv4(ip) {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   const [a, b] = parts;
   if (a === 0) return true;                                  // 0.0.0.0/8
-  if (a === 127) return true;                                // 127.0.0.0/8 loopback
+  if (a === 127) return !ALLOW_LOOPBACK;                     // 127.0.0.0/8 loopback
   if (a === 10) return true;                                 // 10.0.0.0/8 RFC1918
   if (a === 172 && b >= 16 && b <= 31) return true;          // 172.16.0.0/12 RFC1918
   if (a === 192 && b === 168) return true;                   // 192.168.0.0/16 RFC1918
@@ -52,7 +57,8 @@ function isBlockedIp(rawIp) {
   const family = net.isIP(ip);
   if (family === 4) return isBlockedIpv4(ip);
   if (family === 6) {
-    if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') return true;
+    if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return !ALLOW_LOOPBACK;
+    if (ip === '::' || ip === '0:0:0:0:0:0:0:0') return true;
     const v4Mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (v4Mapped) return isBlockedIpv4(v4Mapped[1]);
     const v4MappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
